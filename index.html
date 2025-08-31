@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Spiral Galaxy Simulator — Robust Contours + Heatmap (V2)</title>
+<style>
+  :root{
+    --bg:#0a0d13;
+    --panel:#0f1320cc;
+    --text:#e5e7eb;
+    --muted:#9aa0a6;
+    --border:#1f2937;
+  }
+  html,body{height:100%;margin:0;background:radial-gradient(1200px 700px at 70% 40%, #0e1220 0%, var(--bg) 60%);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,Inter,Helvetica,Arial,sans-serif}
+  #app{position:relative;height:100%;width:100%;overflow:hidden}
+  canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .ui{position:absolute;top:12px;left:12px;max-width:420px;background:var(--panel);backdrop-filter:blur(8px);border:1px solid var(--border);border-radius:16px;padding:14px 14px 10px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+  .ui h1{font-size:16px;margin:0 0 8px;font-weight:700;letter-spacing:.2px}
+  .row{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;margin:8px 0}
+  .row .val{font-variant-numeric:tabular-nums;color:var(--muted)}
+  .row input[type="range"], .row button{grid-column:1 / -1}
+  .row select, .row input[type="number"], .row input[type="checkbox"]{background:#0c111b;border:1px solid var(--border);color:var(--text);border-radius:10px;padding:6px 8px}
+  .row button{background:#111827;color:var(--text);border:1px solid var(--border);padding:8px 10px;border-radius:12px;cursor:pointer;transition:transform .06s ease,background .2s ease,border .2s ease}
+  .row button:hover{background:#0f172a;border-color:#243044}
+  .row button:active{transform:translateY(1px)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+  .hint{font-size:11px;color:var(--muted);margin-top:6px;line-height:1.35}
+  .badge{display:inline-block;font-size:11px;color:#93c5fd;background:#0b1220;border:1px solid #15233b;padding:3px 8px;border-radius:999px;margin-right:6px;margin-top:6px}
+  .overlay{position:absolute;right:12px;top:12px;background:#0f1320b3;border:1px solid var(--border);border-radius:12px;padding:8px 10px;font-size:12px;color:var(--muted);backdrop-filter:blur(8px)}
+  .overlay .k{color:var(--text)}
+  .kbd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;background:#0b0f18;border:1px solid #1c2335;border-bottom-width:2px;padding:0 6px;border-radius:6px;font-size:11px;color:#c7d2fe}
+  .footer{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);color:#9aa0a6;font-size:12px;text-align:center;background:#0f1320b3;border:1px solid var(--border);border-radius:999px;padding:6px 10px;backdrop-filter:blur(8px)}
+  hr{border:0;border-top:1px solid var(--border);opacity:.7;margin:8px 0}
+  label small{color:var(--muted);font-size:11px}
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="galaxy"></canvas>
+  <canvas id="contours"></canvas>
+  <canvas id="heatmap"></canvas>
+
+  <div class="ui" id="panel">
+    <h1>Spiral Galaxy Simulator</h1>
+
+    <div class="row grid2">
+      <div class="row"><label>Preset</label><select id="preset">
+        <option value="mw">Milky Way–ish</option>
+        <option value="flat">Flat Disk</option>
+        <option value="kepler">Keplerian (point mass)</option>
+        <option value="solid">Solid Body</option>
+        <option value="chaos">Swirly Chaos</option>
+      </select></div>
+      <div class="row"><label>Stars</label><input id="numStars" type="number" min="1000" max="40000" step="500" value="10000"/></div>
+    </div>
+
+    <div class="row grid3">
+      <div class="row"><label>Star size</label><input id="starSize" type="number" min="0.5" max="3" step="0.1" value="0.9"/></div>
+      <div class="row"><label>Time warp <span class="val" id="v_speed">1.0×</span></label><input id="speed" type="range" min="0" max="5" step="0.01" value="1.0"/></div>
+      <div class="row"><label>Base Δt <span class="val" id="v_dt">0.02</span></label><input id="dt" type="range" min="0.001" max="0.06" step="0.001" value="0.02"/></div>
+    </div>
+
+    <div class="row grid3">
+      <div class="row"><label>Trail fade <span class="val" id="v_fade">0.07</span></label><input id="fade" type="range" min="0.01" max="0.25" step="0.005" value="0.07"/></div>
+      <div class="row"><label>Rotation model</label><select id="rotModel">
+        <option value="composite">Composite (solid inner → flat outer)</option>
+        <option value="flat">Flat</option>
+        <option value="kepler">Keplerian</option>
+        <option value="solid">Solid-body</option>
+      </select></div>
+      <div class="row"><label>Flat speed v₀ <span class="val" id="v_v0">1.2</span></label><input id="v0" type="range" min="0.2" max="3" step="0.01" value="1.2"/></div>
+    </div>
+
+    <div class="row grid3">
+      <div class="row"><label>Turn radius r<sub>turn</sub> <span class="val" id="v_rturn">8.0</span></label><input id="rturn" type="range" min="2" max="20" step="0.1" value="8"/></div>
+      <div class="row"><label>Disk scale R<sub>s</sub> <span class="val" id="v_rs">10.0</span></label><input id="rs" type="range" min="4" max="20" step="0.1" value="10"/></div>
+      <div class="row"><label>Softening ε</label><input id="eps" type="number" min="0.01" max="2" step="0.01" value="0.15"/></div>
+    </div>
+
+    <div class="row grid3">
+      <div class="row"><label>Vel. dispersion</label><input id="vdisp" type="number" min="0" max="0.5" step="0.01" value="0.14"/></div>
+      <div class="row"><label>Radial jitter</label><input id="rdisp" type="number" min="0" max="0.8" step="0.01" value="0.12"/></div>
+      <div class="row"><label>Pattern speed <span class="val" id="v_ps">0.090</span></label><input id="patspeed" type="range" min="-0.2" max="0.2" step="0.001" value="0.09"/></div>
+    </div>
+
+    <div class="row grid3">
+      <div class="row"><label>Spiral arms: <span class="val" id="v_arms">5</span></label><input id="arms" type="range" min="0" max="8" step="1" value="5"/></div>
+      <div class="row"><label>Arm tightness (pitch) <span class="val" id="v_tight">1.45</span></label><input id="tight" type="range" min="0.2" max="2.0" step="0.01" value="1.45"/></div>
+      <div class="row"><label>Arm strength <span class="val" id="v_armstr">0.20</span></label><input id="armstr" type="range" min="0" max="0.6" step="0.005" value="0.20"/></div>
+    </div>
+
+    <hr/>
+
+    <div class="row"><label><b>Contours</b></label><input id="showContours" type="checkbox" checked/></div>
+    <div class="row grid3">
+      <div class="row"><label>Levels</label><input id="contourLevels" type="number" min="3" max="16" value="12"/></div>
+      <div class="row"><label>Grid</label><select id="contourGrid"><option>96</option><option selected>128</option><option>160</option><option>192</option></select></div>
+      <div class="row"><label>Every N frames</label><input id="contourEvery" type="number" min="1" max="12" value="3"/></div>
+    </div>
+    <div class="row grid3">
+      <div class="row"><label>Smooth passes</label><input id="smoothPass" type="number" min="0" max="3" value="2"/></div>
+      <div class="row"><label>Line width</label><input id="contourWidth" type="number" min="0.5" max="3" step="0.1" value="1.6"/></div>
+      <div class="row"><label>Blur radius</label><input id="blurRadius" type="number" min="0" max="4" value="2"/></div>
+    </div>
+    <div class="row grid3">
+      <div class="row"><label>Equal‑mass (auto)</label><input id="autoInterval" type="checkbox" checked/></div>
+      <div class="row"><label>Stars / interval</label><input id="contourInterval" type="number" min="100" max="20000" step="100" value="2200"/></div>
+      <div class="row"><label>Expo. spacing</label><input id="expSpacing" type="checkbox" checked/></div>
+    </div>
+    <div class="row grid3">
+      <div class="row"><label>Fill contours</label><input id="fillContours" type="checkbox" checked/></div>
+      <div class="row"><label>Closed‑loops only</label><input id="closedOnly" type="checkbox"/></div>
+      <div class="row"><label>EMA α</label><input id="emaAlpha" type="number" min="0.05" max="0.9" step="0.05" value="0.25"/></div>
+    </div>
+
+    <hr/>
+
+    <div class="row"><label><b>Heatmap</b> <small>(density shading)</small></label><input id="showHeat" type="checkbox"/></div>
+    <div class="row grid3">
+      <div class="row"><label>Opacity</label><input id="heatOpacity" type="number" min="0.05" max="1" step="0.05" value="0.35"/></div>
+      <div class="row"><label>Equalize</label><input id="heatEqualize" type="checkbox" checked/></div>
+      <div class="row"><label>Colormap</label><select id="heatMap">
+        <option value="viridis" selected>Viridis</option>
+        <option value="magma">Magma</option>
+        <option value="inferno">Inferno</option>
+        <option value="ice">IceFire</option>
+      </select></div>
+    </div>
+
+    <div class="row grid2">
+      <button id="apply">Rebuild Galaxy</button>
+      <button id="reset">Reset View</button>
+    </div>
+    <div class="row grid2">
+      <button id="pause">⏸️ Pause</button>
+      <button id="snap">📷 Save PNG</button>
+    </div>
+
+    <div class="badge">Leapfrog integrator</div>
+    <div class="badge">Exponential disk</div>
+    <div class="badge">Log‑spiral potential</div>
+    <div class="badge">Asymptotic‑decider marching squares</div>
+
+    <div class="hint">Space: pause · +/-: speed · R: rebuild · Drag center: rotate pattern · Drag rim: pan · Wheel: zoom</div>
+  </div>
+
+  <div class="overlay" id="hud"></div>
+  <div class="footer">Made with ❤️ and vanilla JS · <span class="kbd">Canvas 2D</span></div>
+</div>
+
+<script>
+(() => {
+  const cvs = document.getElementById('galaxy');
+  const ctx = cvs.getContext('2d', {alpha:true, desynchronized:true});
+  const ccv = document.getElementById('contours');
+  const cctx = ccv.getContext('2d', {alpha:true, desynchronized:true});
+  const hcv = document.getElementById('heatmap');
+  const hctx = hcv.getContext('2d', {alpha:true, desynchronized:true});
+
+  const el = id => document.getElementById(id);
+  const controls = {
+    preset: el('preset'), numStars: el('numStars'), starSize: el('starSize'),
+    speed: el('speed'), dt: el('dt'), fade: el('fade'),
+    rotModel: el('rotModel'), v0: el('v0'), rturn: el('rturn'),
+    eps: el('eps'), rs: el('rs'), vdisp: el('vdisp'), rdisp: el('rdisp'),
+    arms: el('arms'), tight: el('tight'), armstr: el('armstr'), patspeed: el('patspeed'),
+    apply: el('apply'), reset: el('reset'), pause: el('pause'), snap: el('snap'),
+    // contours
+    showContours: el('showContours'), contourLevels: el('contourLevels'), contourGrid: el('contourGrid'),
+    contourEvery: el('contourEvery'), smoothPass: el('smoothPass'), contourWidth: el('contourWidth'),
+    blurRadius: el('blurRadius'), autoInterval: el('autoInterval'), contourInterval: el('contourInterval'),
+    expSpacing: el('expSpacing'), fillContours: el('fillContours'), closedOnly: el('closedOnly'),
+    emaAlpha: el('emaAlpha'),
+    // heatmap
+    showHeat: el('showHeat'), heatOpacity: el('heatOpacity'), heatEqualize: el('heatEqualize'), heatMap: el('heatMap')
+  };
+  const label={ speed: el('v_speed'), dt: el('v_dt'), fade: el('v_fade'), v0: el('v_v0'), rturn: el('v_rturn'), rs: el('v_rs'), arms: el('v_arms'), tight: el('v_tight'), armstr: el('v_armstr'), patspeed: el('v_ps') };
+  let W=0,H=0,DPR=Math.min(window.devicePixelRatio||1,2);
+
+  let running=true, t=0;
+  let stars=[];
+
+  const params={
+    numStars:10000, starSize:0.9, baseDt:0.02, speed:1.0, fade:0.07,
+    model:'composite', v0:1.2, rTurn:8.0, eps:0.15,
+    Rs:10.0, vDisp:0.14, rDisp:0.12,
+    nArms:5, armTightness:1.45, armStrength:0.20, patternSpeed:0.09,
+    scale:18, zoom:1, offsetX:0, offsetY:0,
+    contours:{
+      show:true, grid:128, levels:12, every:3, smooth:2, width:1.6,
+      blurRadius:2, emaAlpha:0.25, fill:true, closedOnly:false, expSpacing:true,
+      autoInterval:true, intervalStars:2200, lastFrame:-1,
+      field:null, prevField:null, bounds:null, maxVal:0, totalMass:0
+    },
+    heat:{ show:false, opacity:0.35, equalize:true, map:'viridis' }
+  };
+
+  function resize(){
+    [cvs, ccv, hcv].forEach(cv=>{
+      cv.style.width='100%'; cv.style.height='100%';
+      cv.width = Math.floor(window.innerWidth * DPR);
+      cv.height= Math.floor(window.innerHeight * DPR);
+    });
+    W=cvs.clientWidth=window.innerWidth; H=cvs.clientHeight=window.innerHeight;
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    cctx.setTransform(DPR,0,0,DPR,0,0);
+    hctx.setTransform(DPR,0,0,DPR,0,0);
+    const minDim = Math.min(W,H);
+    params.scale = (minDim * 0.42) / (params.Rs * 2.2);
+  }
+  window.addEventListener('resize', resize, {passive:true}); resize();
+
+  // RNG helpers
+  const rand=Math.random;
+  const randn=()=>{let u=0,v=0;while(u===0)u=rand();while(v===0)v=rand();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)};
+  const gammaK2=(theta)=>{const u1=Math.max(1e-8,rand()),u2=Math.max(1e-8,rand());return -theta*(Math.log(u1)+Math.log(u2))};
+
+  function rotCurveSpeed(r){const {model,v0,rTurn}=params;const re=Math.sqrt(r*r+params.eps*params.eps);
+    if(model==='flat')return v0;
+    if(model==='kepler')return Math.sqrt(12/Math.max(re,1e-5)); // GM fixed in this UI; feel free to tweak
+    if(model==='solid')return (v0/rTurn)*r;
+    if(r<rTurn)return (v0/rTurn)*r;
+    return v0;
+  }
+
+  function acceleration(x,y){
+    const {model,v0,rTurn,eps,nArms,armTightness,armStrength,Rs}=params;
+    const r2=x*x+y*y; const r=Math.sqrt(r2)+1e-8; const re=Math.sqrt(r2+eps*eps);
+    let ax=0,ay=0;
+    if(model==='flat'){ const aMag=(v0*v0)/re; ax+=-aMag*(x/r); ay+=-aMag*(y/r); }
+    else if(model==='kepler'){ const fac=-12/(re*re*re); ax+=fac*x; ay+=fac*y; }
+    else if(model==='solid'){ const o=v0/rTurn; ax+=-o*o*x; ay+=-o*o*y; }
+    else { if(r<rTurn){ const o=v0/rTurn; ax+=-o*o*x; ay+=-o*o*y; } else { const aMag=(v0*v0)/re; ax+=-aMag*(x/r); ay+=-aMag*(y/r); } }
+    if(nArms>0 && armStrength>0){
+      const th=Math.atan2(y,x);
+      const thetaArm=armTightness*Math.log(r+1e-4)+params._patternPhase;
+      const n=nArms;
+      let d=th-thetaArm; d=Math.atan2(Math.sin(n*d),Math.cos(n*d))/n;
+      const fade=Math.exp(-r/(3*Rs));
+      const aT=-armStrength*Math.sin(n*d)*fade;
+      const tx=-Math.sin(th), ty=Math.cos(th);
+      ax+=aT*tx; ay+=aT*ty;
+    }
+    return {ax,ay};
+  }
+
+  function starColorByRadius(r,maxR){
+    const u=Math.min(1,r/(maxR*1.1));
+    const c1=[255,213,161], c2=[159,211,255];
+    const k=u*u;
+    const rc=Math.round(c1[0]+(c2[0]-c1[0])*k);
+    const gc=Math.round(c1[1]+(c2[1]-c1[1])*k);
+    const bc=Math.round(c1[2]+(c2[2]-c1[2])*k);
+    return `rgb(${rc},${gc},${bc})`;
+  }
+
+  function buildGalaxy(){
+    stars=[]; const {Rs,numStars,rDisp,vDisp}=params; const maxR=Rs*5.0;
+    for(let i=0;i<numStars;i++){
+      let r=gammaK2(Rs); if(r>maxR) r=maxR*Math.pow(rand(),0.5);
+      const th=rand()*Math.PI*2;
+      let x=r*Math.cos(th), y=r*Math.sin(th);
+      const jitter=(rand()-0.5)*2*rDisp*(0.6+0.4*rand());
+      x+=jitter*Math.cos(th); y+=jitter*Math.sin(th);
+      const vCirc=rotCurveSpeed(r);
+      const uTx=-Math.sin(th), uTy=Math.cos(th);
+      let vx=uTx*vCirc, vy=uTy*vCirc;
+      const dv=vDisp*vCirc;
+      vx+=dv*randn()*0.7; vy+=dv*randn()*0.7;
+      const color=starColorByRadius(r,maxR);
+      stars.push({x,y,vx,vy,ax:0,ay:0,color});
+    }
+    for(const s of stars){ const a=acceleration(s.x,s.y); s.ax=a.ax; s.ay=a.ay; }
+    params.contours.lastFrame=-1;
+    params.contours.field=null;
+    params.contours.prevField=null;
+  }
+
+  const hud = document.getElementById('hud');
+  function updateHUD(){
+    hud.innerHTML = `Stars <span class="k">${params.numStars.toLocaleString()}</span> · v₀ <span class="k">${params.v0.toFixed(2)}</span> · r<sub>turn</sub> <span class="k">${params.rTurn.toFixed(1)}</span><br/>Δt <span class="k">${(params.baseDt*params.speed).toFixed(3)}</span> · Arms <span class="k">${params.nArms}</span> · Tight <span class="k">${params.armTightness.toFixed(2)}</span> · Strength <span class="k">${params.armStrength.toFixed(2)}</span>`;
+  }
+
+  // ===== Density field (with temporal EMA smoothing) =====
+  function computeDensityField(){
+    const C=params.contours;
+    const grid=C.grid|0; const gw=grid, gh=grid;
+    const field=new Float32Array(gw*gh);
+    const s=params.scale*params.zoom;
+    const halfW=W*0.48/s, halfH=H*0.48/s;
+    const xmin=-halfW-params.offsetX/s, xmax=halfW-params.offsetX/s;
+    const ymin=-halfH-params.offsetY/s, ymax=halfH-params.offsetY/s;
+    const dx=(xmax-xmin)/(gw-1), dy=(ymax-ymin)/(gh-1);
+
+    for(let i=0;i<stars.length;i++){
+      const sx=stars[i].x, sy=stars[i].y;
+      const gx=(sx-xmin)/(xmax-xmin)*(gw-1);
+      const gy=(sy-ymin)/(ymax-ymin)*(gh-1);
+      if(gx<0||gx>=gw-1||gy<0||gy>=gh-1) continue;
+      const ix=gx|0, iy=gy|0;
+      const fx=gx-ix, fy=gy-iy;
+      const w00=(1-fx)*(1-fy), w10=fx*(1-fy), w01=(1-fx)*fy, w11=fx*fy;
+      field[iy*gw+ix]+=w00; field[iy*gw+ix+1]+=w10;
+      field[(iy+1)*gw+ix]+=w01; field[(iy+1)*gw+ix+1]+=w11;
+    }
+
+    // Fast box blur (separable)
+    const R=Math.max(0,(C.blurRadius|0));
+    const tmp=new Float32Array(gw*gh);
+    function blurSeparable(src,dst){
+      for(let y=0;y<gh;y++){
+        let acc=0;
+        for(let x=-R;x<gw+R;x++){
+          const addX=Math.min(gw-1,Math.max(0,x+R));
+          const remX=Math.min(gw-1,Math.max(0,x-R-1));
+          acc+=src[y*gw+addX]; acc-=src[y*gw+remX];
+          if(x>=0) dst[y*gw+x]=acc/(R*2+1);
+        }
+      }
+      for(let x=0;x<gw;x++){
+        let acc=0;
+        for(let y=-R;y<gh+R;y++){
+          const addY=Math.min(gh-1,Math.max(0,y+R));
+          const remY=Math.min(gh-1,Math.max(0,y-R-1));
+          acc+=dst[addY*gw+x]; acc-=dst[remY*gw+x];
+          if(y>=0) src[y*gw+x]=acc/(R*2+1);
+        }
+      }
+    }
+    for(let p=0;p<C.smooth;p++) blurSeparable(field,tmp);
+
+    if (C.prevField && C.prevField.length === field.length){
+      const a=Math.max(0.01, Math.min(0.95, C.emaAlpha));
+      for(let i=0;i<field.length;i++) field[i]=a*field[i] + (1-a)*C.prevField[i];
+    }
+    C.prevField = field.slice(0);
+
+    let maxv=0, sum=0;
+    for(let i=0;i<field.length;i++){ const v=field[i]; if(v>maxv) maxv=v; sum+=v; }
+    C.field=field; C.bounds={xmin,xmax,ymin,ymax,dx,dy,gw,gh}; C.maxVal=maxv; C.totalMass=sum;
+  }
+
+  // ===== Contour level calculation =====
+  function contourLevels(){
+    const C=params.contours, V=C.field;
+    const levels=[]; if(!V) return levels;
+
+    if(C.autoInterval && C.intervalStars>0){
+      const target=Math.max(100,Math.min(20000, C.intervalStars));
+      const total=Math.max(1e-6, C.totalMass||0);
+      const n=Math.max(1, Math.min(48, Math.floor(total/target)));
+      if(n>1){
+        const arr = Array.from(V).sort((a,b)=>b-a);
+        let s=0, idx=0;
+        for(let i=1;i<=n;i++){
+          const aim=i*target;
+          while(idx<arr.length && s<arr[idx]) idx++; // ensure idx valid
+        }
+        // quantile thresholds via cumulative mass
+        const cum=new Float32Array(arr.length); s=0;
+        for(let i=0;i<arr.length;i++){ s+=arr[i]; cum[i]=s; }
+        for(let i=1;i<=n;i++){
+          const aim=i*target;
+          let lo=0,hi=arr.length-1,mid=0,ans=hi;
+          while(lo<=hi){ mid=(lo+hi)>>1; if(cum[mid]>=aim){ ans=mid; hi=mid-1; } else lo=mid+1; }
+          const thr=arr[Math.min(ans,arr.length-1)];
+          if(!levels.length || thr>levels[levels.length-1]) levels.push(thr);
+        }
+        return levels;
+      }
+    }
+
+    const L=C.levels|0;
+    const maxv=Math.max(1e-6, C.maxVal);
+    const base=maxv*0.08, tight=maxv*0.95;
+    for(let i=1;i<=L;i++){
+      const u=i/(L+1);
+      const lvl = C.expSpacing ? (base*Math.pow(tight/base,u)) : (base + (tight-base)*u);
+      levels.push(lvl);
+    }
+    if(levels.length) levels[levels.length-1]=tight;
+    return levels;
+  }
+
+  // ===== Marching Squares with Asymptotic Decider and robust stitching =====
+  function buildIsoSegments(level){
+    const C=params.contours;
+    const {gw,gh}=C.bounds; const V=C.field;
+    const segs=[];
+
+    function edgeInterp(x1,y1,x2,y2,v1,v2){
+      const denom=(v2-v1);
+      let t=(level - v1)/(Math.abs(denom)<1e-12 ? (denom<0?-1e-12:1e-12) : denom);
+      if(!isFinite(t)) t=0.5;
+      t=Math.max(0,Math.min(1,t));
+      return [x1 + (x2-x1)*t, y1 + (y2-y1)*t];
+    }
+
+    const s2p = (gx,gy)=>{
+      const {xmin,ymin,dx,dy}=C.bounds;
+      const x=(xmin+gx*dx)*params.scale*params.zoom;
+      const y=(ymin+gy*dy)*params.scale*params.zoom;
+      return [x,y];
+    };
+
+    const sign = (v)=> (v>level?1:0);
+
+    for(let y=0;y<gh-1;y++){
+      for(let x=0;x<gw-1;x++){
+        const v00 = V[y*gw + x];
+        const v10 = V[y*gw + x+1];
+        const v11 = V[(y+1)*gw + x+1];
+        const v01 = V[(y+1)*gw + x];
+        const idx = (v00>level) | ((v10>level)<<1) | ((v11>level)<<2) | ((v01>level)<<3);
+        if(idx===0 || idx===15) continue;
+
+        // Edge points in grid space
+        const pTop    = edgeInterp(x,y,  x+1,y,  v00,v10);
+        const pRight  = edgeInterp(x+1,y, x+1,y+1, v10,v11);
+        const pBottom = edgeInterp(x+1,y+1, x,y+1, v11,v01);
+        const pLeft   = edgeInterp(x,y+1, x,y,  v01,v00);
+
+        // Map to pixels (centered later)
+        const aTop    = s2p(pTop[0], pTop[1]);
+        const aRight  = s2p(pRight[0], pRight[1]);
+        const aBottom = s2p(pBottom[0], pBottom[1]);
+        const aLeft   = s2p(pLeft[0], pLeft[1]);
+
+        // Asymptotic decider for ambiguous cases
+        const decider = (v00 - level)*(v11 - level) - (v10 - level)*(v01 - level);
+
+        switch(idx){
+          // Single segments (standard cases)
+          case 1: case 14: segs.push([aTop, aLeft]); break;
+          case 2: case 13: segs.push([aRight, aTop]); break;
+          case 3: case 12: segs.push([aRight, aLeft]); break;
+          case 4: case 11: segs.push([aBottom, aRight]); break;
+          case 6: case 9:  segs.push([aTop, aBottom]); break;
+          case 7: case 8:  segs.push([aLeft, aBottom]); break;
+
+          // Ambiguous cases (two segments per cell)
+          case 5:
+            if (decider >= 0){
+              segs.push([aTop, aLeft]);
+              segs.push([aRight, aBottom]);
+            } else {
+              segs.push([aTop, aRight]);
+              segs.push([aBottom, aLeft]);
+            }
+            break;
+          case 10:
+            if (decider >= 0){
+              segs.push([aTop, aRight]);
+              segs.push([aBottom, aLeft]);
+            } else {
+              segs.push([aTop, aLeft]);
+              segs.push([aRight, aBottom]);
+            }
+            break;
+        }
+      }
+    }
+    return segs;
+  }
+
+  function stitchSegments(segments){
+    // Build adjacency graph with quantized keys
+    const EPS = 1.0; // px grid for snapping
+    const qk = (p)=> (Math.round(p[0]/EPS)+','+Math.round(p[1]/EPS));
+    const nodes = new Map(); // key -> {pt:[x,y], nbrs:Set(keys)}
+    const addNode=(p)=>{const k=qk(p); if(!nodes.has(k)) nodes.set(k,{pt:p.slice(0),nbrs:new Set()}); return k;};
+    const addEdge=(k1,k2)=>{ if(k1===k2) return; nodes.get(k1).nbrs.add(k2); nodes.get(k2).nbrs.add(k1); };
+    for(const [p,q] of segments){
+      const k1=addNode(p), k2=addNode(q);
+      addEdge(k1,k2);
+    }
+    // Traverse edges to polylines
+    const used = new Set(); const lines=[];
+    const edgeId=(a,b)=> a<b? (a+'|'+b):(b+'|'+a);
+    const startKeys = [];
+    for(const [k,v] of nodes){ if(v.nbrs.size===1) startKeys.push(k); } // prefer open starts
+
+    function walk(start){
+      const pts=[];
+      let curr=start, prev=null;
+      pts.push(nodes.get(curr).pt);
+      while(true){
+        const nbrs = Array.from(nodes.get(curr).nbrs);
+        let next=null, bestAngle=Infinity;
+        for(const nb of nbrs){
+          const id=edgeId(curr,nb);
+          if(used.has(id)) continue;
+          // choose smallest turn to keep lines smooth
+          if(prev){
+            const a=nodes.get(prev).pt, b=nodes.get(curr).pt, c=nodes.get(nb).pt;
+            const ux=b[0]-a[0], uy=b[1]-a[1];
+            const vx=c[0]-b[0], vy=c[1]-b[1];
+            const dot=(ux*vx+uy*vy)/ (Math.hypot(ux,uy)*Math.hypot(vx,vy)+1e-6);
+            const ang=Math.acos(Math.max(-1,Math.min(1,dot)));
+            if(ang<bestAngle){ bestAngle=ang; next=nb; }
+          }else{
+            next=nb; break;
+          }
+        }
+        if(!next){ break; }
+        used.add(edgeId(curr,next));
+        prev=curr; curr=next;
+        pts.push(nodes.get(curr).pt);
+        if(curr===start) break; // closed loop
+      }
+      return pts;
+    }
+
+    for(const k of startKeys){
+      // open polylines first
+      const nbrs=nodes.get(k).nbrs;
+      for(const nb of nbrs){
+        const id=edgeId(k,nb); if(used.has(id)) continue;
+        used.add(id);
+        const pts = walk(nb); pts.unshift(nodes.get(k).pt);
+        if(pts.length>=3) lines.push(pts);
+      }
+    }
+    // then any remaining cycles
+    for(const [k,v] of nodes){
+      for(const nb of v.nbrs){
+        const id=edgeId(k,nb); if(used.has(id)) continue;
+        used.add(id);
+        const pts = walk(nb); pts.unshift(nodes.get(k).pt);
+        if(pts.length>=3) lines.push(pts);
+      }
+    }
+    return lines;
+  }
+
+  function chaikin(points, iters=1){
+    for(let k=0;k<iters;k++){
+      const out=[];
+      for(let i=0;i<points.length-1;i++){
+        const p=points[i], q=points[i+1];
+        const Q=[0.75*p[0]+0.25*q[0], 0.75*p[1]+0.25*q[1]];
+        const R=[0.25*p[0]+0.75*q[0], 0.25*p[1]+0.75*q[1]];
+        out.push(Q,R);
+      }
+      points=out;
+    }
+    return points;
+  }
+
+  function drawContours(){
+    const C=params.contours; cctx.clearRect(0,0,W,H);
+    if(!C.show || !C.field) return;
+    const lvls = contourLevels();
+    cctx.save();
+    cctx.translate(W*0.5 + params.offsetX, H*0.5 + params.offsetY);
+    cctx.lineCap='round'; cctx.lineJoin='round';
+
+    // Filled bands first
+    if(C.fill){
+      cctx.globalCompositeOperation='source-over';
+      for(let li=0; li<lvls.length; li++){
+        const segs = buildIsoSegments(lvls[li]);
+        const lines = stitchSegments(segs);
+        const hue=210 - 180 * (li / (lvls.length - 1 || 1));
+        cctx.fillStyle = `hsla(${hue},90%,55%,0.22)`;
+        for(const line of lines){
+          const closed = ( (line[0][0]-line[line.length-1][0])**2 + (line[0][1]-line[line.length-1][1])**2 ) < 16;
+          if(!closed) continue; // fill only closed loops to avoid spikes
+          const pts = chaikin(line, 1);
+          cctx.beginPath();
+          cctx.moveTo(pts[0][0], pts[0][1]);
+          for(let i=1;i<pts.length;i++) cctx.lineTo(pts[i][0], pts[i][1]);
+          cctx.closePath();
+          cctx.fill();
+        }
+      }
+    }
+
+    // Lines
+    cctx.globalCompositeOperation='lighter';
+    cctx.lineWidth = C.width;
+    for(let li=0; li<lvls.length; li++){
+      const segs = buildIsoSegments(lvls[li]);
+      const lines = stitchSegments(segs);
+      const hue=210 - 180 * (li / (lvls.length - 1 || 1));
+      cctx.strokeStyle=`hsla(${hue},90%,70%,0.9)`;
+      for(const line of lines){
+        const closed = ( (line[0][0]-line[line.length-1][0])**2 + (line[0][1]-line[line.length-1][1])**2 ) < 16;
+        if(C.closedOnly && !closed) continue;
+        const pts = chaikin(line, 1);
+        // filter ultra-short lines (spurs)
+        if(pts.length<3) continue;
+        let len=0; for(let i=1;i<pts.length;i++) len+=Math.hypot(pts[i][0]-pts[i-1][0], pts[i][1]-pts[i-1][1]);
+        if(len<6) continue;
+        cctx.beginPath();
+        cctx.moveTo(pts[0][0], pts[0][1]);
+        for(let i=1;i<pts.length;i++) cctx.lineTo(pts[i][0], pts[i][1]);
+        if(closed) cctx.closePath();
+        cctx.stroke();
+      }
+    }
+    cctx.restore();
+  }
+
+  // ===== Heatmap =====
+  function viridis(u){ // 0..1 -> rgba
+    const a=[68,1,84],b=[59,82,139],c=[33,145,140],d=[94,201,98],e=[253,231,37];
+    const t=Math.max(0,Math.min(1,u)); const s=t*4;
+    const i=Math.floor(s); const f=s-i;
+    const stops=[a,b,c,d,e];
+    const p0=stops[Math.min(i,3)], p1=stops[Math.min(i+1,4)];
+    const r=Math.round(p0[0]+(p1[0]-p0[0])*f);
+    const g=Math.round(p0[1]+(p1[1]-p0[1])*f);
+    const bl=Math.round(p0[2]+(p1[2]-p0[2])*f);
+    return [r,g,bl];
+  }
+  function magma(u){
+    const stops=[[0,0,4],[28,16,68],[79,18,123],[129,37,129],[181,54,122],[229,80,100],[252,135,97],[252,194,133],[252,240,164]];
+    const t=Math.max(0,Math.min(1,u)); const s=t*(stops.length-1);
+    const i=Math.floor(s); const f=s-i;
+    const p0=stops[i], p1=stops[Math.min(i+1,stops.length-1)];
+    return [Math.round(p0[0]+(p1[0]-p0[0])*f), Math.round(p0[1]+(p1[1]-p0[1])*f), Math.round(p0[2]+(p1[2]-p0[2])*f)];
+  }
+  function inferno(u){
+    const stops=[[0,0,0],[31,12,72],[85,15,109],[136,34,106],[186,54,85],[227,89,51],[249,140,10],[252,194,58],[252,243,137]];
+    const t=Math.max(0,Math.min(1,u)); const s=t*(stops.length-1);
+    const i=Math.floor(s); const f=s-i; const p0=stops[i], p1=stops[Math.min(i+1,stops.length-1)];
+    return [Math.round(p0[0]+(p1[0]-p0[0])*f), Math.round(p0[1]+(p1[1]-p0[1])*f), Math.round(p0[2]+(p1[2]-p0[2])*f)];
+  }
+  function icefire(u){
+    const stops=[[0,0,0],[27,75,123],[58,123,180],[114,175,191],[179,214,165],[241,234,191],[232,160,82],[180,76,38],[122,33,23]];
+    const t=Math.max(0,Math.min(1,u)); const s=t*(stops.length-1);
+    const i=Math.floor(s); const f=s-i; const p0=stops[i], p1=stops[Math.min(i+1,stops.length-1)];
+    return [Math.round(p0[0]+(p1[0]-p0[0])*f), Math.round(p0[1]+(p1[1]-p0[1])*f), Math.round(p0[2]+(p1[2]-p0[2])*f)];
+  }
+  function getColor(u,map){
+    if(map==='magma') return magma(u);
+    if(map==='inferno') return inferno(u);
+    if(map==='ice') return icefire(u);
+    return viridis(u);
+  }
+
+  function drawHeatmap(){
+    hctx.clearRect(0,0,W,H);
+    const Hm=params.heat, C=params.contours;
+    if(!Hm.show || !C.field) return;
+    const {gw,gh,bounds}=C; const {xmin,ymin,dx,dy}=C.bounds;
+    const img = hctx.createImageData(W,H);
+    const data=img.data;
+
+    // Build simple bilinear sampler from field -> screen
+    // We'll sample per pixel in a coarse loop (downsample to 1/DPR resolution is fine)
+    for(let py=0;py<H;py++){
+      for(let px=0;px<W;px++){
+        // back-project to galaxy coords, then grid
+        const gx = ( (px - (W*0.5 + params.offsetX)) / (params.scale*params.zoom) - xmin ) / dx;
+        const gy = ( (py - (H*0.5 + params.offsetY)) / (params.scale*params.zoom) - ymin ) / dy;
+        let u=0;
+        if(gx>=0 && gx<gw-1 && gy>=0 && gy<gh-1){
+          const ix=gx|0, iy=gy|0;
+          const fx=gx-ix, fy=gy-iy;
+          const v00=C.field[iy*gw+ix], v10=C.field[iy*gw+ix+1];
+          const v01=C.field[(iy+1)*gw+ix], v11=C.field[(iy+1)*gw+ix+1];
+          const v0=v00*(1-fx)+v10*fx;
+          const v1=v01*(1-fx)+v11*fx;
+          const v=v0*(1-fy)+v1*fy;
+          // normalize
+          const m = C.maxVal||1;
+          u = v/m;
+          if(Hm.equalize){
+            // gamma-ish curve to stretch mid-range
+            const g=0.6; u=Math.pow(u,g);
+          }
+        }
+        const [r,g,b]=getColor(u,Hm.map);
+        const a = Math.floor(255*Hm.opacity*u);
+        const idx=(py*W+px)*4;
+        data[idx]=r; data[idx+1]=g; data[idx+2]=b; data[idx+3]=a;
+      }
+    }
+    hctx.putImageData(img,0,0);
+  }
+
+  // ===== Main loop =====
+  params._patternPhase=0;
+  function step(){
+    if(!running) return;
+    requestAnimationFrame(step);
+    const dt=params.baseDt*params.speed;
+    params._patternPhase += params.patternSpeed*dt;
+    t+=dt;
+
+    // Fade background
+    ctx.globalCompositeOperation='source-over';
+    ctx.fillStyle=`rgba(10,13,19,${params.fade})`;
+    ctx.fillRect(0,0,W,H);
+
+    // Draw stars
+    const s=params.scale*params.zoom;
+    const cx=W*0.5+params.offsetX, cy=H*0.5+params.offsetY;
+    ctx.save();
+    ctx.translate(cx,cy);
+    const size=params.starSize;
+    for(let i=0;i<stars.length;i++){
+      const st=stars[i];
+      st.vx += 0.5*st.ax*dt; st.vy += 0.5*st.ay*dt;
+      st.x += st.vx*dt; st.y += st.vy*dt;
+      const a=acceleration(st.x,st.y); st.ax=a.ax; st.ay=a.ay;
+      st.vx += 0.5*st.ax*dt; st.vy += 0.5*st.ay*dt;
+      const px=st.x*s, py=st.y*s;
+      ctx.fillStyle=st.color;
+      ctx.fillRect(px-0.5*size, py-0.5*size, size, size);
+    }
+    ctx.restore();
+
+    // Density-driven layers
+    const C=params.contours;
+    const frame=((t/dt)|0);
+    if(C.lastFrame<0 || (frame - C.lastFrame) >= C.every){
+      computeDensityField(); C.lastFrame=frame;
+      if(params.heat.show) drawHeatmap();
+    }
+    if(params.heat.show) drawHeatmap();
+    drawContours();
+    updateHUD();
+  }
+
+  function clamp(x,lo,hi){return Math.min(hi,Math.max(lo,x));}
+
+  // UI sync
+  function syncFromUI(){
+    params.numStars=clamp(parseInt(controls.numStars.value||'10000',10),1000,40000);
+    params.starSize=clamp(parseFloat(controls.starSize.value||'0.9'),0.5,3);
+    params.speed=parseFloat(controls.speed.value);
+    params.baseDt=parseFloat(controls.dt.value);
+    params.fade=parseFloat(controls.fade.value);
+    params.model=controls.rotModel.value;
+    params.v0=parseFloat(controls.v0.value);
+    params.rTurn=parseFloat(controls.rturn.value);
+    params.eps=parseFloat(controls.eps.value);
+    params.Rs=parseFloat(controls.rs.value);
+    params.vDisp=parseFloat(controls.vdisp.value);
+    params.rDisp=parseFloat(controls.rdisp.value);
+    params.nArms=parseInt(controls.arms.value,10);
+    params.armTightness=parseFloat(controls.tight.value);
+    params.armStrength=parseFloat(controls.armstr.value);
+    params.patternSpeed=parseFloat(controls.patspeed.value);
+
+    // Contours
+    const C=params.contours;
+    C.show=!!controls.showContours.checked;
+    C.grid=parseInt(controls.contourGrid.value,10);
+    C.levels=clamp(parseInt(controls.contourLevels.value,10)||12,3,16);
+    C.every=clamp(parseInt(controls.contourEvery.value,10)||3,1,12);
+    C.smooth=clamp(parseInt(controls.smoothPass.value,10)||2,0,3);
+    C.width=parseFloat(controls.contourWidth.value)||1.6;
+    C.blurRadius=parseInt(controls.blurRadius.value,10)||2;
+    C.autoInterval=!!controls.autoInterval.checked;
+    C.intervalStars=clamp(parseInt(controls.contourInterval.value,10)||2200,100,20000);
+    C.fill=!!controls.fillContours.checked;
+    C.expSpacing=!!controls.expSpacing.checked;
+    C.closedOnly=!!controls.closedOnly.checked;
+    C.emaAlpha=parseFloat(controls.emaAlpha.value)||0.25;
+
+    // Heatmap
+    params.heat.show=!!controls.showHeat.checked;
+    params.heat.opacity=clamp(parseFloat(controls.heatOpacity.value||'0.35'),0.05,1);
+    params.heat.equalize=!!controls.heatEqualize.checked;
+    params.heat.map=controls.heatMap.value;
+
+    label.speed.textContent=params.speed.toFixed(2)+'×';
+    label.dt.textContent=params.baseDt.toFixed(3);
+    label.v0.textContent=params.v0.toFixed(2);
+    label.rturn.textContent=params.rTurn.toFixed(1);
+    label.rs.textContent=params.Rs.toFixed(1);
+    label.arms.textContent=String(params.nArms);
+    label.tight.textContent=params.armTightness.toFixed(2);
+    label.armstr.textContent=params.armStrength.toFixed(2);
+    label.patspeed.textContent=params.patternSpeed.toFixed(3);
+
+    resize();
+  }
+
+  function applyPreset(p){
+    const set=(id,v)=>{ controls[id].value=String(v); };
+    if(p==='mw'){ set('rotModel','composite'); set('v0',1.4); set('rturn',8); set('eps',0.15); set('rs',9.5); set('vdisp',0.06); set('rdisp',0.05); set('arms',4); set('tight',0.85); set('armstr',0.12); set('patspeed',0.045); set('numStars',8000); set('starSize',1.0); }
+    else if(p==='flat'){ set('rotModel','flat'); set('v0',1.2); set('rturn',8); set('eps',0.12); set('rs',10); set('vdisp',0.05); set('rdisp',0.04); set('arms',2); set('tight',0.7); set('armstr',0.08); set('patspeed',0.03); set('numStars',6000); set('starSize',1.1); }
+    else if(p==='kepler'){ set('rotModel','kepler'); set('eps',0.2); set('rs',8); set('vdisp',0.04); set('rdisp',0.02); set('arms',0); set('tight',0.8); set('armstr',0.0); set('patspeed',0.0); set('numStars',5000); set('starSize',1.1); }
+    else if(p==='solid'){ set('rotModel','solid'); set('v0',1.5); set('rturn',10); set('eps',0.1); set('rs',7.5); set('vdisp',0.03); set('rdisp',0.03); set('arms',4); set('tight',1.2); set('armstr',0.1); set('patspeed',0.06); set('numStars',6000); set('starSize',1.0); }
+    else if(p==='chaos'){ set('rotModel','composite'); set('v0',1.1); set('rturn',6.5); set('eps',0.25); set('rs',10.5); set('vdisp',0.14); set('rdisp',0.12); set('arms',5); set('tight',1.45); set('armstr',0.2); set('patspeed',0.09); set('numStars',10000); set('starSize',0.9); }
+    syncFromUI(); buildGalaxy();
+  }
+
+  // Wire controls
+  controls.apply.addEventListener('click', ()=>{ syncFromUI(); buildGalaxy(); });
+  controls.reset.addEventListener('click', ()=>{ params.zoom=1; params.offsetX=0; params.offsetY=0; resize(); params.contours.lastFrame=-1; });
+  controls.pause.addEventListener('click', ()=>{ running=!running; controls.pause.textContent = running ? '⏸️ Pause' : '▶️ Play'; if(running) requestAnimationFrame(step); });
+  controls.snap.addEventListener('click', ()=>{ const link=document.createElement('a'); link.download='galaxy.png'; link.href=cvs.toDataURL('image/png'); link.click(); });
+  controls.preset.addEventListener('change', (e)=>applyPreset(e.target.value));
+
+  ['speed','dt','fade','v0','rturn','rs','arms','tight','armstr','patspeed'].forEach(id=>{
+    controls[id].addEventListener('input', ()=>{ syncFromUI(); });
+  });
+  ['showContours','contourLevels','contourGrid','contourEvery','smoothPass','contourWidth','blurRadius','autoInterval','contourInterval','expSpacing','fillContours','closedOnly','emaAlpha','showHeat','heatOpacity','heatEqualize','heatMap'].forEach(id=>{
+    controls[id].addEventListener('input', ()=>{ syncFromUI(); params.contours.lastFrame=-1; });
+  });
+
+  // Keyboard
+  window.addEventListener('keydown', (e)=>{
+    if(e.key===' '){ e.preventDefault(); controls.pause.click(); }
+    if(e.key==='+'){ controls.speed.value=String(Math.min(5, parseFloat(controls.speed.value)+0.05)); syncFromUI(); }
+    if(e.key==='-'){ controls.speed.value=String(Math.max(0, parseFloat(controls.speed.value)-0.05)); syncFromUI(); }
+    if(e.key.toLowerCase()==='r'){ controls.apply.click(); }
+  });
+
+  // Mouse: pan/zoom/rotate pattern
+  let isDragging=false,lastX=0,lastY=0;
+  cvs.addEventListener('mousedown',(e)=>{ isDragging=true; lastX=e.clientX; lastY=e.clientY; });
+  window.addEventListener('mouseup',()=>{ isDragging=false; });
+  window.addEventListener('mousemove',(e)=>{
+    if(!isDragging) return;
+    const dx=e.clientX-lastX, dy=e.clientY-lastY;
+    const cx=window.innerWidth*0.5, cy=window.innerHeight*0.5;
+    const r2=(e.clientX-cx)**2 + (e.clientY-cy)**2;
+    if(r2 < (Math.min(W,H)*0.2)**2){ params._patternPhase += dx*0.003; }
+    else { params.offsetX += dx; params.offsetY += dy; }
+    lastX=e.clientX; lastY=e.clientY;
+    params.contours.lastFrame=-1;
+  });
+  cvs.addEventListener('wheel',(e)=>{
+    e.preventDefault();
+    const zoomDelta=Math.exp((e.deltaY>0?-1:1)*0.08);
+    params.zoom=clamp(params.zoom*zoomDelta,0.4,4);
+    params.contours.lastFrame=-1;
+  }, {passive:false});
+
+  // Init
+  syncFromUI(); buildGalaxy(); updateHUD(); requestAnimationFrame(step);
+})();
+</script>
+</body>
+</html>
